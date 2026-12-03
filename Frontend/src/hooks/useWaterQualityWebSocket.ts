@@ -67,6 +67,7 @@ export const useWaterQualityWebSocket = (options: UseWaterQualityWebSocketOption
       socketRef.current = io(url, {
         transports: hostedDashboard ? ['polling'] : ['websocket', 'polling'],
         upgrade: !hostedDashboard,
+        addTrailingSlash: !hostedDashboard,
         withCredentials: true,
         reconnection: true,
         reconnectionDelay: 1000,
