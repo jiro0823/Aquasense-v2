@@ -269,7 +269,21 @@ Never fix database errors by deleting tables or enabling `sync({ force: true })`
 
 Test updates separately. In **each** application folder, run `npm run type-check`, `npm run lint`, and `npm run build`. Backend `npm run test:sms` mocks provider requests. Root command `node scripts/security-check.mjs` checks tracked files for common secret/configuration mistakes. Verify hardware and restores separately.
 
-For hosting, run `npm start` in the built backend and serve `Frontend/dist/` through a web host. Set `NODE_ENV=production`, `AUTH_COOKIE_SECURE=true`, and `CORS_ORIGIN` to the real website. Use HTTPS, private credentials, backups, and the access fixes above. Rebuild after frontend environment changes. The Git history cleanup script rewrites history; it is not a backup tool.
+For Render, create a separate V2 PostgreSQL database named `aquasense_v2` in the backend service's region. Set the service root to `Backend`, the build command to `npm ci --include=dev && npm run build`, the start command to `npm start`, and the health check path to `/health`.
+
+Set these in Render's Environment page:
+
+```dotenv
+V2_DEPLOYMENT=render
+NODE_ENV=production
+DATABASE_URL=<new V2 Render Postgres internal URL>
+JWT_SECRET=<V2-only secret of at least 32 characters>
+CORS_ORIGIN=https://<V2 dashboard host>
+```
+
+Render provides `PORT`. The backend reads the cloud settings from the runtime environment. The Vercel dashboard needs `/api/` and `/socket.io/` routed to the V2 Render backend. Verify the deployed browser login and live updates.
+
+MQTT stays disabled on Render until `MQTT_BROKER_URL` is set to a V2 TLS broker and the V2 MQTT credentials and device signing key are configured. Keep actuator commands disabled until the V2 device path has been verified. Gmail SMTP on port 465 requires a [Render plan with outbound SMTP](https://render.com/articles/can-i-send-email-over-smtp-from-render). If Gmail delivery is enabled, set `ACCOUNT_EMAIL_ORIGIN` to the same HTTPS origin as `CORS_ORIGIN`.
 
 ## 9. Further documentation
 

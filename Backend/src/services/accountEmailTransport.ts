@@ -1,13 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import path from 'node:path';
-import { parse } from 'dotenv';
 import nodemailer from 'nodemailer';
+import { runtimeEnv as settings } from '../config/runtimeEnv';
 import { logger } from '../utils/logger';
-
-const testMode = process.env.NODE_ENV === 'test';
-const settings = testMode ? {} : parse(readFileSync(path.resolve(__dirname, '../../.env')));
 
 export class AccountEmailUnavailableError extends Error {}
 

@@ -1,19 +1,8 @@
-import dotenv from 'dotenv';
-import fs from 'fs';
-import path from 'path';
 import { isIPv4 } from 'node:net';
 import { z } from 'zod';
+import { renderMode, runtimeEnv, testMode } from './runtimeEnv';
 
-// Runtime settings come exclusively from this checkout. The test runner supplies
-// isolated credentials and blocks network adapters without loading local secrets.
-const testMode = process.env.NODE_ENV === 'test';
-const envPath = path.resolve(__dirname, '../../.env');
-const fileEnv: Record<string, string | undefined> = testMode ? {
-  NODE_ENV: 'test',
-  JWT_SECRET: process.env.JWT_SECRET,
-  DB_PASSWORD: process.env.DB_PASSWORD,
-} : dotenv.parse(fs.readFileSync(envPath));
-const getEnv = (key: string, fallback?: string): string | undefined => fileEnv[key] ?? fallback;
+const getEnv = (key: string, fallback?: string): string | undefined => runtimeEnv[key] ?? fallback;
 
 const v2Settings = {
   DB_HOST: '127.0.0.1', DB_PORT: '5432', DB_NAME: 'Aquasense-v2', DB_USER: 'aquasense_v2_app',
@@ -26,6 +15,8 @@ const v2Settings = {
 
 const localDashboardOrigin = 'http://127.0.0.1:3102';
 const dashboardOrigin = getEnv('CORS_ORIGIN', localDashboardOrigin)?.trim() || localDashboardOrigin;
+const port = Number(renderMode ? getEnv('PORT', '10000') : v2Settings.PORT);
+const cloudBrokerUrl = renderMode ? getEnv('MQTT_BROKER_URL')?.trim() : undefined;
 
 function isDeployedDashboardOrigin(value: string): boolean {
   try {
@@ -40,15 +31,57 @@ function isDeployedDashboardOrigin(value: string): boolean {
 if (dashboardOrigin !== localDashboardOrigin && !isDeployedDashboardOrigin(dashboardOrigin)) {
   throw new Error('CORS_ORIGIN must be the local V2 dashboard origin or its deployed HTTPS origin');
 }
+if (renderMode && (getEnv('NODE_ENV') !== 'production' || !isDeployedDashboardOrigin(dashboardOrigin) ||
+    !Number.isInteger(port) || port < 1 || port > 65535)) {
+  throw new Error('Render V2 requires NODE_ENV=production, a deployed HTTPS CORS_ORIGIN, and a valid PORT');
+}
 
-const hotspotIp = getEnv('V2_HOTSPOT_IP')?.trim();
+const hotspotIp = renderMode ? undefined : getEnv('V2_HOTSPOT_IP')?.trim();
 if (hotspotIp && (!isIPv4(hotspotIp) || !/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(hotspotIp))) {
   throw new Error('V2_HOTSPOT_IP must be the private IPv4 address of the laptop on the V2 hotspot');
 }
 
-if (!testMode) {
+if (!testMode && !renderMode) {
   for (const [key, expected] of Object.entries(v2Settings)) {
-    if (fileEnv[key] !== expected) throw new Error(`Backend/.env requires ${key}=${expected} for AquaSense V2`);
+    if (runtimeEnv[key] !== expected) throw new Error(`Backend/.env requires ${key}=${expected} for AquaSense V2`);
+  }
+}
+
+function getDatabaseSettings() {
+  if (!renderMode) return {
+    host: v2Settings.DB_HOST, port: Number(v2Settings.DB_PORT), name: v2Settings.DB_NAME,
+    user: v2Settings.DB_USER, password: getEnv('DB_PASSWORD') || '', ssl: false,
+  };
+  try {
+    const url = new URL(getEnv('DATABASE_URL') || '');
+    const name = decodeURIComponent(url.pathname.slice(1));
+    if (!['postgres:', 'postgresql:'].includes(url.protocol) ||
+        !/^aquasense[-_]v2(?:[-_]\w+)?$/i.test(name) || !url.hostname ||
+        ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||
+        !url.username || !url.password || url.hash) {
+      throw new Error('Invalid V2 database connection');
+    }
+    return {
+      host: url.hostname, port: Number(url.port || '5432'), name,
+      user: decodeURIComponent(url.username), password: decodeURIComponent(url.password),
+      // Render private Postgres hosts use a bare service hostname.
+      ssl: url.hostname.includes('.') || url.searchParams.get('sslmode') === 'verify-full',
+    };
+  } catch {
+    throw new Error('DATABASE_URL must point to a dedicated V2 PostgreSQL database named aquasense_v2');
+  }
+}
+
+if (cloudBrokerUrl) {
+  try {
+    const broker = new URL(cloudBrokerUrl);
+    if (!['mqtts:', 'wss:'].includes(broker.protocol) || !broker.hostname ||
+        broker.username || broker.password || broker.hash ||
+        /^(broker\.hivemq\.com|test\.mosquitto\.org)$/i.test(broker.hostname)) {
+      throw new Error('Invalid V2 broker');
+    }
+  } catch {
+    throw new Error('MQTT_BROKER_URL must use a private V2 TLS broker and separate credentials');
   }
 }
 
@@ -117,7 +150,7 @@ const mqttNamespace = testMode ? 'aquasense' : v2Settings.MQTT_TOPIC_NAMESPACE;
 const telemetryDeviceId = testMode ? 'esp32-feeder-1' : v2Settings.FEEDER_DEVICE_ID;
 const deviceKeys = parseDeviceKeys(getEnv('DEVICE_KEYS'));
 
-if (!testMode) {
+if (!testMode && (!renderMode || cloudBrokerUrl)) {
   if (!getOptionalCredential('MQTT_USERNAME') || !getOptionalCredential('MQTT_PASSWORD')) {
     throw new Error('Backend/.env requires dedicated V2 MQTT credentials');
   }
@@ -133,8 +166,8 @@ if (!testMode) {
 export const config = {
   server: {
     nodeEnv,
-    port: parseInt(v2Settings.PORT, 10),
-    host: v2Settings.HOST,
+    port,
+    host: renderMode ? '0.0.0.0' : v2Settings.HOST,
     hotspotIp,
   },
   api: {
@@ -150,11 +183,7 @@ export const config = {
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Device-Key', 'X-CSRF-Token'],
   },
   database: {
-    host: v2Settings.DB_HOST,
-    port: Number(v2Settings.DB_PORT),
-    name: v2Settings.DB_NAME,
-    user: v2Settings.DB_USER,
-    password: getEnv('DB_PASSWORD') || '',
+    ...getDatabaseSettings(),
     dialect: (getEnv('DB_DIALECT', 'postgres') as 'postgres') || 'postgres',
   },
   jwt: {
@@ -194,7 +223,8 @@ export const config = {
     circuitCooldownMs: parseInt(getEnv('SMS_CIRCUIT_COOLDOWN_MS', '60000') || '60000', 10),
   },
   mqtt: {
-    brokerUrl: v2Settings.MQTT_BROKER_URL,
+    enabled: !renderMode || Boolean(cloudBrokerUrl),
+    brokerUrl: cloudBrokerUrl || v2Settings.MQTT_BROKER_URL,
     // Existing protocol flags select signed frames and signed commands on one broker.
     publicTelemetryOnly: !testMode,
     publicCommandsEnabled: !testMode,
@@ -205,7 +235,8 @@ export const config = {
     controlUsername: undefined as string | undefined,
     controlPassword: undefined as string | undefined,
     controlCaCertPath: undefined as string | undefined,
-    actuatorCommandsEnabled: getEnv('MQTT_ACTUATOR_COMMANDS_ENABLED', 'true') === 'true',
+    actuatorCommandsEnabled: (!renderMode || Boolean(cloudBrokerUrl)) &&
+      getEnv('MQTT_ACTUATOR_COMMANDS_ENABLED', renderMode ? 'false' : 'true') === 'true',
     telemetryDeviceId: String(telemetryDeviceId),
     username: getOptionalCredential('MQTT_USERNAME'),
     password: getOptionalCredential('MQTT_PASSWORD'),
@@ -302,7 +333,8 @@ export const validateConfiguration = (candidate: unknown, environment: string = 
     if (!productionConfig.jwt?.secret || /change_in_production|replace-with|changeme|your_jwt_secret/i.test(productionConfig.jwt.secret)) {
       issues.push('JWT_SECRET must be a strong non-placeholder secret in production');
     }
-    if (!productionConfig.device?.keys || Object.keys(productionConfig.device.keys).length === 0) {
+    if ((!renderMode || productionConfig.mqtt?.enabled) &&
+        (!productionConfig.device?.keys || Object.keys(productionConfig.device.keys).length === 0)) {
       issues.push('DEVICE_KEYS must include registered ESP32 device keys in production');
     }
     if (productionConfig.device?.keys && Object.values(productionConfig.device.keys).some((key) => /replace-with|changeme|your[-_]?device[-_]?key/i.test(key))) {

@@ -230,14 +230,17 @@ const startServer = async (): Promise<void> => {
     });
 
     // Initialize MQTT Service (Optional - for ESP32 integration via MQTT)
-    try {
-      logger.info('Initializing MQTT Service...');
-      await mqttService.connect();
-      const mqttStatus = mqttService.getStatus();
-      logger.info(`✓ MQTT Service initialized - Broker: ${sanitizeBrokerUrl(mqttStatus.brokerUrl)}`);
-    } catch {
-      logger.warn('MQTT Service initialization skipped or failed - Proceeding without MQTT');
-      // Continue without MQTT - REST API is still available
+    if (config.mqtt.enabled) {
+      try {
+        logger.info('Initializing MQTT Service...');
+        await mqttService.connect();
+        const mqttStatus = mqttService.getStatus();
+        logger.info(`✓ MQTT Service initialized - Broker: ${sanitizeBrokerUrl(mqttStatus.brokerUrl)}`);
+      } catch {
+        logger.warn('MQTT Service initialization skipped or failed - Proceeding without MQTT');
+      }
+    } else {
+      logger.info('MQTT disabled until a V2 broker is configured');
     }
 
     const startListening = (): void => {

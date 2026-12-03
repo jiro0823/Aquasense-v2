@@ -24,6 +24,7 @@ export const initializeDatabase = async (): Promise<Sequelize> => {
       host: dbHost,
       port: dbPort,
       dialect: dbDialect,
+      ...(config.database.ssl ? { dialectOptions: { ssl: { rejectUnauthorized: true } } } : {}),
       logging: (msg) => logger.debug(msg),
       pool: {
         max: 5,
