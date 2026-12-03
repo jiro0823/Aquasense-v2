@@ -62,8 +62,11 @@ export const useWaterQualityWebSocket = (options: UseWaterQualityWebSocketOption
     }
 
     try {
+      // The hosted dashboard proxies Socket.IO polling through its Vercel origin.
+      const hostedDashboard = window.location.protocol === 'https:';
       socketRef.current = io(url, {
-        transports: ['websocket', 'polling'],
+        transports: hostedDashboard ? ['polling'] : ['websocket', 'polling'],
+        upgrade: !hostedDashboard,
         withCredentials: true,
         reconnection: true,
         reconnectionDelay: 1000,
