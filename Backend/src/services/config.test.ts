@@ -55,7 +55,8 @@ test('production accepts the deployed dashboard HTTPS origin and rejects loopbac
 test('Render MQTT isolates the HiveMQ demo from the authenticated EMQX deployment', () => {
   const publicBroker = 'mqtts://broker.hivemq.com:8883';
   const emqxBroker = 'mqtts://b1719b4b.ala.asia-southeast1.emqxsl.com:8883';
-  const run = (mode: string, brokerUrl: string, deviceKeys = `aquasense-v2-01:${'a'.repeat(48)}`, username = 'test-backend') =>
+  const run = (mode: string, brokerUrl: string, deviceKeys = `aquasense-v2-01:${'a'.repeat(48)}`, username = 'test-backend',
+    deploymentEnv: NodeJS.ProcessEnv = {}) =>
     spawnSync(process.execPath, ['-r', 'ts-node/register/transpile-only', '-e', `
       const { config } = require('./src/config/config');
       const mqtt = config.mqtt;
@@ -67,6 +68,7 @@ test('Render MQTT isolates the HiveMQ demo from the authenticated EMQX deploymen
       CORS_ORIGIN: 'https://v2.example.test', DATABASE_URL: 'postgres://v2:test@v2-database/aquasense_v2',
       JWT_SECRET: 'a'.repeat(48), DEVICE_KEYS: deviceKeys, MQTT_MODE: mode, MQTT_BROKER_URL: brokerUrl,
       MQTT_USERNAME: username, MQTT_PASSWORD: 'test-password', MQTT_ACTUATOR_COMMANDS_ENABLED: 'true',
+      ...deploymentEnv,
     } });
 
   const publicTest = run('public-test', publicBroker);
@@ -89,4 +91,7 @@ test('Render MQTT isolates the HiveMQ demo from the authenticated EMQX deploymen
   });
   assert.match(run('emqx', publicBroker).stderr, /dedicated AquaSense V2 EMQX TLS endpoint/);
   assert.match(run('emqx', emqxBroker, undefined, '').stderr, /requires dedicated V2 MQTT credentials/);
+  const detectedRender = run('emqx', emqxBroker, undefined, undefined, { RENDER: 'true', V2_DEPLOYMENT: '' });
+  assert.equal(detectedRender.status, 0, detectedRender.stderr);
+  assert.deepEqual(JSON.parse(detectedRender.stdout), JSON.parse(emqx.stdout));
 });
