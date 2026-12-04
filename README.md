@@ -285,6 +285,43 @@ Render provides `PORT`. The backend reads the cloud settings from the runtime en
 
 MQTT stays disabled on Render until `MQTT_BROKER_URL` is set to a V2 TLS broker and the V2 MQTT credentials and device signing key are configured. Keep actuator commands disabled until the V2 device path has been verified. Gmail SMTP on port 465 requires a [Render plan with outbound SMTP](https://render.com/articles/can-i-send-email-over-smtp-from-render). If Gmail delivery is enabled, set `ACCOUNT_EMAIL_ORIGIN` to the same HTTPS origin as `CORS_ORIGIN`.
 
+### Dedicated EMQX MQTT on Render
+
+In the `aquasense-v2-mqtt` EMQX deployment, open **Access Control → Client Authentication**. Create username/password entries `aquasense_v2_backend` and `aquasense_v2_esp32` with distinct passwords. Under **Client Authorization → Username**, add these exact topic permissions. Under **All Users**, add a `#` rule with **Publish and Subscribe → Deny** to reject everything else. [EMQX authorization](https://docs.emqx.com/en/cloud/latest/deployments/default_authz.html)
+
+| Topic | Backend | ESP32 |
+| --- | --- | --- |
+| `aquasense-v2-emqx-telemetry/devices/aquasense-v2-01/telemetry/frame` | Subscribe | Publish |
+| `aquasense-v2-emqx-control/aquasense-v2-01/state` | Subscribe | Publish |
+| `aquasense-v2-emqx-control/aquasense-v2-01/command` | Publish | Subscribe |
+| `aquasense-v2-emqx-control/aquasense-v2-01/schedules` | Publish | Subscribe |
+
+Deploy the updated backend from the V2 repository and set these values in the existing V2 Render service. Replace the placeholders directly in Render.
+
+```dotenv
+MQTT_MODE=emqx
+MQTT_BROKER_URL=mqtts://b1719b4b.ala.asia-southeast1.emqxsl.com:8883
+MQTT_USERNAME=aquasense_v2_backend
+MQTT_PASSWORD=<backend-broker-password>
+DEVICE_KEYS=aquasense-v2-01:<fresh-cloud-device-signing-key>
+MQTT_ACTUATOR_COMMANDS_ENABLED=false
+```
+
+In the integrated Arduino sketch's ignored `Secrets.h`, set `EMQX_MQTT_USERNAME` to `aquasense_v2_esp32`, set `EMQX_MQTT_PASSWORD` to its own broker password, and set `EMQX_DEVICE_KEY` to the same fresh signing key as Render. Enable `AQUASENSE_EMQX_MQTT` for the cloud build. Compile and flash the V2 board. Check `/health` for a connected broker and a verified, persisted frame, then check Overview for the new value and its classification. After these checks, set `MQTT_ACTUATOR_COMMANDS_ENABLED=true` and verify a signed command and acknowledgment on the V2 test hardware. Leave the macro undefined for a laptop-broker build.
+
+For a temporary telemetry demo on HiveMQ Public, deploy the backend code with public MQTT support before enabling these variables on the V2 Render service:
+
+```dotenv
+MQTT_MODE=public-test
+MQTT_BROKER_URL=mqtts://broker.hivemq.com:8883
+DEVICE_KEYS=aquasense-v2-01:<fresh-v2-device-signing-key>
+MQTT_ACTUATOR_COMMANDS_ENABLED=false
+```
+
+Use a dedicated signing key of at least 32 characters. Remove the MQTT username and password from the demo environment. In the integrated Arduino sketch's ignored `Secrets.h`, enable `AQUASENSE_PUBLIC_MQTT_TEST`, enter the board's Wi-Fi settings, and set `DEVICE_KEY` to the matching key. Export the ESP32 Dev Module binary and flash the V2 board. Firmware and backend use `aquasense-v2-public-9c6e4a7b/devices/aquasense-v2-01/telemetry/frame`. The public profile sends signed readings every three seconds and supports local controls and stored schedules. Dashboard actuation, remote calibration, and schedule synchronization are unavailable in this profile.
+
+HiveMQ Public topics are visible to other broker users. Use a V2 bench or demo board and non-sensitive test readings. Use `MQTT_MODE=private` with a dedicated, authenticated TLS broker for live monitoring and remote controls. After flashing, check the V2 backend `/health` for MQTT connectivity and a recent persisted frame, then check Overview for a fresh reading and classification.
+
 ## 9. Further documentation
 
 - [Implemented database diagram](docs/ERD.md) — compare with current models; [extended ERD](docs/ERD_final.md) also contains proposed tables that are not implemented.

@@ -17,6 +17,10 @@ const localDashboardOrigin = 'http://127.0.0.1:3102';
 const dashboardOrigin = getEnv('CORS_ORIGIN', localDashboardOrigin)?.trim() || localDashboardOrigin;
 const port = Number(renderMode ? getEnv('PORT', '10000') : v2Settings.PORT);
 const cloudBrokerUrl = renderMode ? getEnv('MQTT_BROKER_URL')?.trim() : undefined;
+const mqttMode = getEnv('MQTT_MODE', 'private')?.trim();
+const publicMqttTest = renderMode && mqttMode === 'public-test';
+const emqxMqtt = renderMode && mqttMode === 'emqx';
+const emqxBrokerUrl = 'mqtts://b1719b4b.ala.asia-southeast1.emqxsl.com:8883';
 
 function isDeployedDashboardOrigin(value: string): boolean {
   try {
@@ -72,7 +76,16 @@ function getDatabaseSettings() {
   }
 }
 
-if (cloudBrokerUrl) {
+if (!testMode && mqttMode !== 'private' && !publicMqttTest && !emqxMqtt) {
+  throw new Error('MQTT_MODE must be private, or emqx/public-test on the V2 Render deployment');
+}
+if (emqxMqtt && cloudBrokerUrl !== emqxBrokerUrl) {
+  throw new Error('MQTT_MODE=emqx requires the dedicated AquaSense V2 EMQX TLS endpoint on port 8883');
+}
+if (publicMqttTest && cloudBrokerUrl !== 'mqtts://broker.hivemq.com:8883') {
+  throw new Error('MQTT_MODE=public-test requires MQTT_BROKER_URL=mqtts://broker.hivemq.com:8883');
+}
+if (cloudBrokerUrl && !publicMqttTest) {
   try {
     const broker = new URL(cloudBrokerUrl);
     if (!['mqtts:', 'wss:'].includes(broker.protocol) || !broker.hostname ||
@@ -146,12 +159,14 @@ const parseDeviceKeys = (raw?: string): Record<string, string> => {
 const nodeEnv = getEnv('NODE_ENV', 'development') || 'development';
 // Legacy ingestion and controller tests use these fixture identifiers. Test
 // mode has no broker or database connections.
-const mqttNamespace = testMode ? 'aquasense' : v2Settings.MQTT_TOPIC_NAMESPACE;
+const mqttNamespace = testMode ? 'aquasense' : publicMqttTest ? 'aquasense-v2-public-9c6e4a7b'
+  : emqxMqtt ? 'aquasense-v2-emqx-telemetry' : v2Settings.MQTT_TOPIC_NAMESPACE;
+const mqttControlNamespace = emqxMqtt ? 'aquasense-v2-emqx-control' : v2Settings.MQTT_CONTROL_TOPIC_NAMESPACE;
 const telemetryDeviceId = testMode ? 'esp32-feeder-1' : v2Settings.FEEDER_DEVICE_ID;
 const deviceKeys = parseDeviceKeys(getEnv('DEVICE_KEYS'));
 
 if (!testMode && (!renderMode || cloudBrokerUrl)) {
-  if (!getOptionalCredential('MQTT_USERNAME') || !getOptionalCredential('MQTT_PASSWORD')) {
+  if (!publicMqttTest && (!getOptionalCredential('MQTT_USERNAME') || !getOptionalCredential('MQTT_PASSWORD'))) {
     throw new Error('Backend/.env requires dedicated V2 MQTT credentials');
   }
   if (Object.keys(deviceKeys).length !== 1 || (deviceKeys[telemetryDeviceId]?.length ?? 0) < 32 ||
@@ -223,28 +238,30 @@ export const config = {
     circuitCooldownMs: parseInt(getEnv('SMS_CIRCUIT_COOLDOWN_MS', '60000') || '60000', 10),
   },
   mqtt: {
+    emqx: emqxMqtt,
+    publicTest: publicMqttTest,
     enabled: !renderMode || Boolean(cloudBrokerUrl),
     brokerUrl: cloudBrokerUrl || v2Settings.MQTT_BROKER_URL,
     // Existing protocol flags select signed frames and signed commands on one broker.
     publicTelemetryOnly: !testMode,
-    publicCommandsEnabled: !testMode,
-    controlTopicNamespace: testMode ? mqttNamespace : v2Settings.MQTT_CONTROL_TOPIC_NAMESPACE,
+    publicCommandsEnabled: !testMode && !publicMqttTest,
+    controlTopicNamespace: testMode ? mqttNamespace : mqttControlNamespace,
     topicNamespace: String(mqttNamespace),
     deviceScopedTopics: !testMode,
     controlBrokerUrl: undefined as string | undefined,
     controlUsername: undefined as string | undefined,
     controlPassword: undefined as string | undefined,
     controlCaCertPath: undefined as string | undefined,
-    actuatorCommandsEnabled: (!renderMode || Boolean(cloudBrokerUrl)) &&
+    actuatorCommandsEnabled: !publicMqttTest && (!renderMode || Boolean(cloudBrokerUrl)) &&
       getEnv('MQTT_ACTUATOR_COMMANDS_ENABLED', renderMode ? 'false' : 'true') === 'true',
     telemetryDeviceId: String(telemetryDeviceId),
-    username: getOptionalCredential('MQTT_USERNAME'),
-    password: getOptionalCredential('MQTT_PASSWORD'),
+    username: publicMqttTest ? undefined : getOptionalCredential('MQTT_USERNAME'),
+    password: publicMqttTest ? undefined : getOptionalCredential('MQTT_PASSWORD'),
     topics: {
       readings: `${mqttNamespace}/devices/${telemetryDeviceId}/telemetry/frame`,
       sensorWildcard: `${mqttNamespace}/devices/${telemetryDeviceId}/telemetry/+`,
-      commands: `${v2Settings.MQTT_CONTROL_TOPIC_NAMESPACE}/${telemetryDeviceId}/command`,
-      status: `${v2Settings.MQTT_CONTROL_TOPIC_NAMESPACE}/${telemetryDeviceId}/state`,
+      commands: `${mqttControlNamespace}/${telemetryDeviceId}/command`,
+      status: `${mqttControlNamespace}/${telemetryDeviceId}/state`,
     },
   },
   feeding: {

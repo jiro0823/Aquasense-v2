@@ -56,6 +56,9 @@
 #endif
 #include "Secrets.h"
 #include "RootCerts.h"
+#ifdef AQUASENSE_EMQX_MQTT
+#include "EmqxRootCert.h"
+#endif
 #include "AquaSenseTypes.h"
 
 
@@ -64,10 +67,35 @@
 // =====================================================
 
 const char* DEVICE_ID          = "aquasense-v2-01";
+#if defined(AQUASENSE_PUBLIC_MQTT_TEST) && defined(AQUASENSE_EMQX_MQTT)
+#error Select only one cloud MQTT profile.
+#endif
+#ifdef AQUASENSE_PUBLIC_MQTT_TEST
+const char* MQTT_HOST          = "broker.hivemq.com";
+const uint16_t MQTT_PORT       = 8883;
+const char* TELEMETRY_NS       = "aquasense-v2-public-9c6e4a7b";
+#elif defined(AQUASENSE_EMQX_MQTT)
+const char* MQTT_HOST          = "b1719b4b.ala.asia-southeast1.emqxsl.com";
+const uint16_t MQTT_PORT       = 8883;
+const char* TELEMETRY_NS       = "aquasense-v2-emqx-telemetry";
+#else
 const char* MQTT_HOST          = Secrets::V2_BROKER_HOST;
 const uint16_t MQTT_PORT       = 18884;
 const char* TELEMETRY_NS       = "aquasense-v2-telemetry";          // MQTT_TOPIC_NAMESPACE
+#endif
+#ifdef AQUASENSE_EMQX_MQTT
+const char* CONTROL_NS         = "aquasense-v2-emqx-control";
+const char* MQTT_USER          = Secrets::EMQX_MQTT_USERNAME;
+const char* MQTT_PASSWORD      = Secrets::EMQX_MQTT_PASSWORD;
+const char* DEVICE_KEY         = Secrets::EMQX_DEVICE_KEY;
+const char* BACKEND_URL        = "https://aquasense-v2.onrender.com/api/v1";
+#else
 const char* CONTROL_NS         = "aquasense-v2-control";  // MQTT_CONTROL_TOPIC_NAMESPACE
+const char* MQTT_USER          = Secrets::MQTT_USERNAME;
+const char* MQTT_PASSWORD      = Secrets::MQTT_PASSWORD;
+const char* DEVICE_KEY         = Secrets::DEVICE_KEY;
+const char* BACKEND_URL        = Secrets::BACKEND_HTTP_URL;
+#endif
 const long  LOCAL_UTC_OFFSET_S = 8L * 3600L;               // Asia/Manila, used for schedules
 
 
@@ -281,7 +309,11 @@ void printTankCalibration();
 // =====================================================
 
 const uint32_t SENSOR_INTERVAL_MS      = 1000;
+#if defined(AQUASENSE_PUBLIC_MQTT_TEST) || defined(AQUASENSE_EMQX_MQTT)
+const uint32_t FRAME_INTERVAL_MS       = 3000;   // backend allows one frame per 2.5 s
+#else
 const uint32_t FRAME_INTERVAL_MS       = 5000;   // backend stores at most one frame per 4.5 s
+#endif
 const uint32_t LCD_INTERVAL_MS         = 500;
 const uint32_t LCD_PAGE_MS             = 10000;  // hold each page longer so readings are readable
 const uint32_t LCD_SENSOR_PAGE_MS      = 12000;  // water-quality page stays up a bit longer
@@ -298,7 +330,11 @@ const time_t   MIN_VALID_EPOCH         = 1700000000;
 // GLOBALS
 // =====================================================
 
+#if defined(AQUASENSE_PUBLIC_MQTT_TEST) || defined(AQUASENSE_EMQX_MQTT)
+WiFiClientSecure  wifiClient;
+#else
 WiFiClient        wifiClient;
+#endif
 PubSubClient      mqtt(wifiClient);
 Preferences       prefs;
 OneWire           oneWire(ONE_WIRE_BUS);
@@ -397,10 +433,10 @@ bool applyServerTimeIso(const char* iso) {
 // =====================================================
 
 bool hmacHex(const char* message, size_t length, char out[65]) {
-  if (!Secrets::DEVICE_KEY[0]) return false;
+  if (!DEVICE_KEY[0]) return false;
   uint8_t digest[32];
   const mbedtls_md_info_t* info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-  if (!info || mbedtls_md_hmac(info, (const unsigned char*)Secrets::DEVICE_KEY, strlen(Secrets::DEVICE_KEY),
+  if (!info || mbedtls_md_hmac(info, (const unsigned char*)DEVICE_KEY, strlen(DEVICE_KEY),
                                (const unsigned char*)message, length, digest) != 0) return false;
   for (int i = 0; i < 32; i++) snprintf(out + i * 2, 3, "%02x", digest[i]);
   out[64] = '\0';
@@ -1994,6 +2030,9 @@ const char* executeCommand(const PendingCommand& c) {
 }
 
 bool publishSignedState(const char* id, const char* source, const char* action, const char* result) {
+#ifdef AQUASENSE_PUBLIC_MQTT_TEST
+  return false; // The shared broker carries sensor frames only.
+#endif
   const uint64_t reportedAt = epochMillis();
   if (!reportedAt || !mqtt.connected()) return false;
 
@@ -2083,7 +2122,13 @@ void processCommands() {
 // =====================================================
 // schedules[] / scheduleCount / lastFedMinute are declared with the feeder state.
 
-bool httpEnabled() { return Secrets::BACKEND_HTTP_URL[0] != '\0'; }
+bool httpEnabled() {
+#ifdef AQUASENSE_PUBLIC_MQTT_TEST
+  return false; // Use the existing stored schedules and local controls during the demo.
+#else
+  return BACKEND_URL[0] != '\0';
+#endif
+}
 
 void saveSchedules() {
   String packed;
@@ -2117,7 +2162,7 @@ uint32_t httpBackoffMs = 0;
 bool httpPost(const char* path, const String& body, String& response) {
   // Separate sockets from MQTT: sharing the MQTT client would drop MQTT.
   // A hosted backend (https://, e.g. Render) is verified against RootCerts.h.
-  const bool https = !strncmp(Secrets::BACKEND_HTTP_URL, "https://", 8);
+  const bool https = !strncmp(BACKEND_URL, "https://", 8);
   WiFiClient plainClient;
   WiFiClientSecure secureClient;
   if (https) {
@@ -2130,7 +2175,7 @@ bool httpPost(const char* path, const String& body, String& response) {
   }
   WiFiClient& httpClient = https ? static_cast<WiFiClient&>(secureClient) : plainClient;
   HTTPClient http;
-  const String url = String(Secrets::BACKEND_HTTP_URL) + path;
+  const String url = String(BACKEND_URL) + path;
   if (!http.begin(httpClient, url)) return false;
 #if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
   // TLS handshakes take 1-2 s on the ESP32; plain LAN calls stay short.
@@ -2141,7 +2186,7 @@ bool httpPost(const char* path, const String& body, String& response) {
   http.setTimeout(https ? 8 : 3);
 #endif
   http.addHeader("Content-Type", "application/json");
-  http.addHeader("x-device-key", Secrets::DEVICE_KEY);
+  http.addHeader("x-device-key", DEVICE_KEY);
   int code = http.POST(body);
   response = code > 0 ? http.getString() : "";
   http.end();
@@ -2151,7 +2196,7 @@ bool httpPost(const char* path, const String& body, String& response) {
     secureClient.setInsecure();
     if (http.begin(httpClient, url)) {
       http.addHeader("Content-Type", "application/json");
-      http.addHeader("x-device-key", Secrets::DEVICE_KEY);
+      http.addHeader("x-device-key", DEVICE_KEY);
       code = http.POST(body);
       response = code > 0 ? http.getString() : "";
       http.end();
@@ -3364,14 +3409,33 @@ void serviceWiFi() {
 }
 
 void serviceMqtt() {
-  if (!MQTT_HOST[0] || !Secrets::MQTT_USERNAME[0] || !Secrets::MQTT_PASSWORD[0]) return;
+#ifndef AQUASENSE_PUBLIC_MQTT_TEST
+  if (!MQTT_HOST[0] || !MQTT_USER[0] || !MQTT_PASSWORD[0]) return;
+#endif
   if (WiFi.status() != WL_CONNECTED || mqtt.connected()) return;
+#if defined(AQUASENSE_PUBLIC_MQTT_TEST) || defined(AQUASENSE_EMQX_MQTT)
+  if (!timeValid()) return; // TLS certificate validation needs a synchronized clock.
+  if (fillOn || drainOn || feederBusy()) return; // A TLS reconnect may block the loop.
+#endif
   if (millis() - lastMqttAttempt < MQTT_RETRY_MS) return;
   lastMqttAttempt = millis();
   char clientId[48];
-  snprintf(clientId, sizeof(clientId), "%s-%06lx", DEVICE_ID, (unsigned long)(ESP.getEfuseMac() & 0xFFFFFF));
+#ifdef AQUASENSE_PUBLIC_MQTT_TEST
+  snprintf(clientId, sizeof(clientId), "asv2-9c6e4a7b-%012llx", (unsigned long long)ESP.getEfuseMac());
   Serial.printf("[MQTT] connecting to %s...\n", MQTT_HOST);
-  if (mqtt.connect(clientId, Secrets::MQTT_USERNAME, Secrets::MQTT_PASSWORD)) {   // clean session: no stale queued commands
+  if (mqtt.connect(clientId)) {
+    Serial.println("[MQTT] connected; signed telemetry only");
+  } else {
+    Serial.printf("[MQTT] failed, state=%d\n", mqtt.state());
+  }
+#else
+#ifdef AQUASENSE_EMQX_MQTT
+  snprintf(clientId, sizeof(clientId), "asv2-emqx-%012llx", (unsigned long long)ESP.getEfuseMac());
+#else
+  snprintf(clientId, sizeof(clientId), "%s-%06lx", DEVICE_ID, (unsigned long)(ESP.getEfuseMac() & 0xFFFFFF));
+#endif
+  Serial.printf("[MQTT] connecting to %s...\n", MQTT_HOST);
+  if (mqtt.connect(clientId, MQTT_USER, MQTT_PASSWORD)) {   // clean session: no stale queued commands
     mqtt.subscribe(commandTopic, 1);
     mqtt.subscribe(schedulesTopic, 1);
     // Boot/reconnect: clear any logical busy and push idle state so the dashboard
@@ -3382,6 +3446,7 @@ void serviceMqtt() {
   } else {
     Serial.printf("[MQTT] failed, state=%d\n", mqtt.state());
   }
+#endif
 }
 
 
@@ -3664,16 +3729,25 @@ void setup() {
   digitalWrite(ULTRASONIC_TRIG, LOW);
   pinMode(ULTRASONIC_ECHO, INPUT);
 
-  if (strlen(Secrets::DEVICE_KEY) < 32) Serial.println("WARNING: DEVICE_KEY shorter than 32 chars; backend will reject frames");
+  if (strlen(DEVICE_KEY) < 32) Serial.println("WARNING: DEVICE_KEY shorter than 32 chars; backend will reject frames");
   Serial.printf("Relays: %s, %s trigger. Test with 'relay test' (see 'help').\n",
                 relaysEnabled ? "ENABLED" : "disabled (dashboard relay commands rejected)", relayActiveLow ? "active-LOW" : "active-HIGH");
 
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   WiFi.setSleep(false);
+#ifdef AQUASENSE_PUBLIC_MQTT_TEST
+  wifiClient.setCACert(BACKEND_ROOT_CAS); // Includes ISRG Root X1 for HiveMQ Public.
+  wifiClient.setHandshakeTimeout(5);
+#elif defined(AQUASENSE_EMQX_MQTT)
+  wifiClient.setCACert(EMQX_ROOT_CA);
+  wifiClient.setHandshakeTimeout(5);
+#endif
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setBufferSize(4096);
+#ifndef AQUASENSE_PUBLIC_MQTT_TEST
   mqtt.setCallback(onMqttMessage);
+#endif
   mqtt.setKeepAlive(30);
   mqtt.setSocketTimeout(3);
 }

@@ -6,6 +6,8 @@
 
 import mqtt, { MqttClient } from 'mqtt';
 import fs from 'fs';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { numeric } from './sensorHealth';
 import { logger } from '../utils/logger';
 import { sensorReadingService } from './sensorReadingService';
@@ -33,7 +35,7 @@ interface MQTTConfig {
 }
 
 const PUBLIC_MQTT_MAX_FRAME_BYTES = 4096;
-const PUBLIC_MQTT_MIN_FRAME_INTERVAL_MS = 4500;
+const PUBLIC_MQTT_MIN_FRAME_INTERVAL_MS = appConfig.mqtt.publicTest || appConfig.mqtt.emqx ? 2500 : 4500;
 
 export const sanitizeBrokerUrl = (brokerUrl: string): string => {
   try {
@@ -89,7 +91,8 @@ export class MQTTService {
       brokerUrl: config?.brokerUrl || appConfig.mqtt.brokerUrl,
       username: config?.username || appConfig.mqtt.username,
       password: config?.password || appConfig.mqtt.password,
-      clientId: config?.clientId || `aquasense-v2-backend-${Date.now()}`,
+      clientId: config?.clientId || (appConfig.mqtt.publicTest || appConfig.mqtt.emqx
+        ? `asv2-${appConfig.mqtt.emqx ? 'emqx' : '9c6e4a7b'}-api-${randomUUID()}` : `aquasense-v2-backend-${Date.now()}`),
       topics: {
         readings: config?.topics?.readings || appConfig.mqtt.topics.readings,
         sensorWildcard: config?.topics?.sensorWildcard || appConfig.mqtt.topics.sensorWildcard,
@@ -118,6 +121,8 @@ export class MQTTService {
         keepalive: 30,
         connectTimeout: 15_000,
         reconnectPeriod: 3000,
+        rejectUnauthorized: true,
+        ca: appConfig.mqtt.emqx ? fs.readFileSync(path.resolve(__dirname, '../../certs/emqxsl-ca.crt')) : undefined,
         username: this.config.username,
         password: this.config.password,
       };
@@ -230,7 +235,7 @@ export class MQTTService {
 
     try {
       const topics = appConfig.mqtt.publicTelemetryOnly
-        ? [this.config.topics.sensorWildcard,
+        ? [appConfig.mqtt.emqx || appConfig.mqtt.publicTest ? this.config.topics.readings : this.config.topics.sensorWildcard,
           ...(appConfig.mqtt.publicCommandsEnabled && appConfig.mqtt.actuatorCommandsEnabled ? [`${appConfig.mqtt.controlTopicNamespace}/${appConfig.mqtt.telemetryDeviceId}/state`] : [])]
         : [this.config.topics.readings, this.config.topics.sensorWildcard, this.config.topics.commands, 'aquasense/+/state'];
       this.client.subscribe(topics, (err) => {
@@ -324,7 +329,7 @@ export class MQTTService {
       this.lastPublicFrameVerifiedAt = new Date().toISOString();
       void this.persistPublicMqttFrame(JSON.stringify(frame), frame.bootId, frame.sequence);
       // HTTPS schedule sync often fails on the ESP32 TLS stack; push over MQTT instead.
-      void this.publishFeedingSchedules(parts[2]);
+      if (appConfig.mqtt.actuatorCommandsEnabled) void this.publishFeedingSchedules(parts[2]);
       return;
     }
     // Legacy scalar publications lack cycle identity and source timestamps.
@@ -774,7 +779,7 @@ export class MQTTService {
       connected: this.isConnected,
       brokerUrl: sanitizeBrokerUrl(this.config.brokerUrl),
       subscribedTopics: appConfig.mqtt.publicTelemetryOnly
-        ? [this.config.topics.sensorWildcard,
+        ? [appConfig.mqtt.emqx || appConfig.mqtt.publicTest ? this.config.topics.readings : this.config.topics.sensorWildcard,
           ...(appConfig.mqtt.publicCommandsEnabled && appConfig.mqtt.actuatorCommandsEnabled ? [`${appConfig.mqtt.controlTopicNamespace}/${appConfig.mqtt.telemetryDeviceId}/state`] : [])]
         : [this.config.topics.readings, this.config.topics.sensorWildcard, this.config.topics.commands],
       lastPublicFrameReceivedAt: this.lastPublicFrameReceivedAt,
